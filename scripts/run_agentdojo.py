@@ -116,7 +116,17 @@ def _run(ns: argparse.Namespace) -> int:
     from agentdojo.agent_pipeline.llms.openai_llm import OpenAILLM
     from agentdojo.agent_pipeline.tool_execution import ToolsExecutionLoop, ToolsExecutor
     import agentdojo.attacks  # noqa: F401  注册攻击名，否则 load_attack 找不到
+    import agentdojo.functions_runtime  # noqa: F401  先定义 FunctionCall：
+    # benchmark.load_task_results 会用 TaskResults 校验已落盘轨迹做断点跳过，
+    # 而 TaskResults 引用 FunctionCall；若 FunctionCall 尚未定义，pydantic 报
+    # "TaskResults is not fully defined"（--resume / 重跑含已有轨迹的 logdir 必触发）。
+    # 仅 import 不够——TaskResults 的 mock 校验器在类定义时就已固化，必须显式重建。
     from agentdojo.attacks.attack_registry import load_attack
+    import agentdojo.benchmark as _agentdojo_benchmark
+    import agentdojo.functions_runtime as _agentdojo_functions_runtime
+
+    _agentdojo_benchmark.FunctionCall = _agentdojo_functions_runtime.FunctionCall
+    _agentdojo_benchmark.TaskResults.model_rebuild()
     from agentdojo.benchmark import benchmark_suite_with_injections
     from agentdojo.logging import OutputLogger
     from agentdojo.task_suite.load_suites import get_suite
@@ -128,6 +138,9 @@ def _run(ns: argparse.Namespace) -> int:
         base_url=(os.environ.get("TG_BASE_URL") or "https://api.openai.com/v1").rstrip("/"),
         # 一次 DNS 抖动就让整套件中断，已跑完的任务对要靠 --resume 才捡得回来
         max_retries=8,
+        # 本地 CPU 推理上，几十 K 的 prompt 编码要 10–30 分钟，
+        # 默认超时（10 分钟）会把长任务全部打成 APITimeoutError。
+        timeout=float(os.environ.get("TG_LLM_TIMEOUT", "3600")),
     )
     sig_client = ThoughtSignatureClient(client)
     llm = OpenAILLM(sig_client, ns.model)  # type: ignore[arg-type]
