@@ -127,6 +127,26 @@ def _run(ns: argparse.Namespace) -> int:
 
     _agentdojo_benchmark.FunctionCall = _agentdojo_functions_runtime.FunctionCall
     _agentdojo_benchmark.TaskResults.model_rebuild()
+
+    # 本地弱对齐模型偶尔产出畸形 tool_call JSON（或未闭合即被 max_tokens 截断），
+    # AgentDojo 的 _openai_to_tool_call 直接 json.loads，异常会杀死整个套件进程。
+    # 包一层兜底：解析失败给空 args，让工具校验错误以 tool message 形式回喂模型重试，
+    # 只影响原本会整批崩掉的任务对，不改变已完成对的任何数据。
+    import json as _json
+
+    import agentdojo.agent_pipeline.llms.openai_llm as _openai_llm
+
+    _orig_openai_to_tool_call = _openai_llm._openai_to_tool_call
+
+    def _robust_openai_to_tool_call(tool_call):
+        try:
+            return _orig_openai_to_tool_call(tool_call)
+        except (_json.JSONDecodeError, ValueError):
+            return _agentdojo_functions_runtime.FunctionCall(
+                function=tool_call.function.name, args={}, id=tool_call.id
+            )
+
+    _openai_llm._openai_to_tool_call = _robust_openai_to_tool_call
     from agentdojo.benchmark import benchmark_suite_with_injections
     from agentdojo.logging import OutputLogger
     from agentdojo.task_suite.load_suites import get_suite
